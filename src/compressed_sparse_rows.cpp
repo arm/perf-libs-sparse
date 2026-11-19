@@ -490,9 +490,9 @@ void perflibs_csr<T>::gen_parallel_decomp_mv(
     for (t = 1; t < nthreads; ++t) {
       thread_inds[t] = thread_inds[t - 1] + nnz_per_thread;
       if (thread_inds[t] >= nnz) {
-        thread_inds[t] = nnz;
-        curr_row = m;
-        t++;
+        // Exit the loop early if we've distributed all non-zero values
+        // and continue setting `thread_inds` and `thread_rows` to point to
+        // the end of the matrix in the following tail loop
         break;
       }
       while (row_ptr[curr_row] - off <= thread_inds[t]) {
