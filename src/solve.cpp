@@ -862,10 +862,11 @@ perflibs_status_t spsv_optimize(perflibs_spmat_impl_t<T> *impl) {
     // If the diagonals are all in the 'expected' position for CSR/CSC matrices,
     // then we can use a faster kernel which does not check whether every
     // element is a diagonal
+    bool is_lower = impl->shape == PERFLIBS_SPARSE_SHAPE_LOWER_TRIANGULAR;
     bool known_diag = impl->spmat_format == perflibs_format_csr
-                          ? impl->csr.diag_in_place(impl->shape)
+                          ? impl->csr.diag_in_place(is_lower)
                       : impl->spmat_format == perflibs_format_csc
-                          ? impl->csc.diag_in_place(impl->shape)
+                          ? impl->csc.diag_in_place(is_lower)
                           : false;
     if (known_diag) {
       impl->diag = impl->diag == PERFLIBS_SPARSE_DIAG_UNIT
