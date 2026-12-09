@@ -273,6 +273,9 @@ enum spmat_format_t {
   perflibs_format_identity,
   /// Block sparse rows
   perflibs_format_bsr,
+  /// CSR rows packed in parallel SpSV work order; column/vector indices stay
+  /// original.
+  perflibs_format_packed_spsv,
 };
 
 /// Used to record what SpMM optimizations have been applied to a matrix in the

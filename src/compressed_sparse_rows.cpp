@@ -90,7 +90,7 @@ struct csr_triangular_solve_info {
 };
 
 inline csr_triangular_solve_info
-get_csr_triangular_solve_info(const perflibs_int_t *row_ptr,
+get_csr_triangular_solve_info(perflibs_int_t base,
                               sparse_hint_value_internal uplo,
                               sparse_hint_value_internal diag) {
   const bool known_diag =
@@ -104,7 +104,14 @@ get_csr_triangular_solve_info(const perflibs_int_t *row_ptr,
   const perflibs_int_t diag_hi =
       known_diag && !upper; // subtract one from the last row index pos if we
                             // know where the diag is and it's lower
-  return {row_ptr[0], known_diag, unit, upper, diag_lo, diag_hi};
+  return {base, known_diag, unit, upper, diag_lo, diag_hi};
+}
+
+inline csr_triangular_solve_info
+get_csr_triangular_solve_info(const perflibs_int_t *row_ptr,
+                              sparse_hint_value_internal uplo,
+                              sparse_hint_value_internal diag) {
+  return get_csr_triangular_solve_info(row_ptr[0], uplo, diag);
 }
 
 perflibs_sparse_matrix_shape_t get_shape_csr(perflibs_int_t m, perflibs_int_t n,
@@ -324,6 +331,27 @@ perflibs_csr<T> &perflibs_csr<T>::operator=(const perflibs_csr<T> &other) {
   n = other.n;
   use_vanilla = other.use_vanilla;
   par_mv = other.par_mv;
+  // Ordinary CSR copies start without SpSV optimization. Packed copies
+  // retain the level decomposition needed to interpret their row order.
+  par_sv = {};
+  clear_parallel_solve_rows();
+
+  if (!other.sv_packed_row_start.empty()) {
+    // A packed matrix has no ordinary CSR arrays to copy.
+    vals.clear();
+    col_indx.clear();
+    vals_ptr = nullptr;
+    col_indx_ptr = nullptr;
+    std::vector<perflibs_int_t>().swap(row_ptr);
+    row_ptr_ptr = nullptr;
+    sv_packed_row_start = other.sv_packed_row_start;
+    sv_packed_row_length = other.sv_packed_row_length;
+    sv_packed_col_indx = other.sv_packed_col_indx;
+    sv_packed_vals = other.sv_packed_vals;
+    sv_packed_index_base = other.sv_packed_index_base;
+    par_sv = other.par_sv;
+    return *this;
+  }
 
   if (m >= 0 && n >= 0) {
     auto nnz = other.row_ptr_ptr[m] - other.row_ptr_ptr[0];
@@ -351,6 +379,90 @@ perflibs_csr<std::complex<float>>::operator=(
 template perflibs_csr<std::complex<double>> &
 perflibs_csr<std::complex<double>>::operator=(
     const perflibs_csr<std::complex<double>> &other);
+
+// Pack complete CSR rows in the order in which the parallel solver visits
+// them. Original row and column numbers are retained, so x and y need no
+// permutation. Original CSR arrays are released after packing;
+// conversion restores CSR if another operation needs ordinary row order.
+template <typename T>
+void perflibs_csr<T>::pack_parallel_solve_rows(bool upper) {
+  assert(!row_ptr.empty() && !col_indx.empty() && !vals.empty());
+  assert(row_ptr_ptr == row_ptr.data() && col_indx_ptr == col_indx.data() &&
+         vals_ptr == vals.data());
+  clear_parallel_solve_rows();
+  const perflibs_int_t base = row_ptr_ptr[0];
+  const perflibs_int_t nnz = row_ptr_ptr[m] - base;
+  sv_packed_row_start.assign(m, -1);
+  sv_packed_row_length.resize(m);
+  sv_packed_col_indx.resize(nnz);
+  sv_packed_vals.resize(nnz);
+  sv_packed_index_base = base;
+
+  perflibs_int_t next = 0;
+  for (perflibs_int_t level = 0; level < par_sv.n_levels; ++level) {
+    for (perflibs_int_t ii = par_sv.level_ptr[level];
+         ii < par_sv.level_ptr[level + 1]; ++ii) {
+      for (perflibs_int_t chain = 0; chain < par_sv.chain_len[ii]; ++chain) {
+        const perflibs_int_t row =
+            par_sv.par_rows[ii] + (upper ? -chain : chain);
+        const perflibs_int_t start = row_ptr_ptr[row] - base;
+        const perflibs_int_t length = row_ptr_ptr[row + 1] - row_ptr_ptr[row];
+        sv_packed_row_start[row] = next;
+        sv_packed_row_length[row] = length;
+        std::copy_n(col_indx_ptr + start, length,
+                    sv_packed_col_indx.data() + next);
+        std::copy_n(vals_ptr + start, length, sv_packed_vals.data() + next);
+        next += length;
+      }
+    }
+  }
+
+  // This handle owns its input CSR arrays. Packed storage becomes the sole
+  // representation, including the lengths needed to reconstruct row pointers.
+  vals.clear();
+  col_indx.clear();
+  std::vector<perflibs_int_t>().swap(row_ptr);
+  vals_ptr = nullptr;
+  col_indx_ptr = nullptr;
+  row_ptr_ptr = nullptr;
+}
+template void perflibs_csr<float>::pack_parallel_solve_rows(bool);
+template void perflibs_csr<double>::pack_parallel_solve_rows(bool);
+template void perflibs_csr<std::complex<float>>::pack_parallel_solve_rows(bool);
+template void
+perflibs_csr<std::complex<double>>::pack_parallel_solve_rows(bool);
+
+// Restore ordinary CSR order when another operation needs it. Only the
+// output representation is retained after conversion.
+template <typename T> void perflibs_csr<T>::unpack_parallel_solve_rows() {
+  assert(!sv_packed_row_start.empty() && !sv_packed_row_length.empty() &&
+         !sv_packed_col_indx.empty() && !sv_packed_vals.empty());
+  const perflibs_int_t nnz = sv_packed_vals.size();
+  row_ptr.resize(m + 1);
+  row_ptr[0] = sv_packed_index_base;
+  for (perflibs_int_t row = 0; row < m; ++row)
+    row_ptr[row + 1] = row_ptr[row] + sv_packed_row_length[row];
+  row_ptr_ptr = row_ptr.data();
+  vals.resize(nnz);
+  col_indx.resize(nnz);
+  for (perflibs_int_t row = 0; row < m; ++row) {
+    const perflibs_int_t start = row_ptr[row] - sv_packed_index_base;
+    const perflibs_int_t length = sv_packed_row_length[row];
+    const perflibs_int_t packed_start = sv_packed_row_start[row];
+    std::copy_n(sv_packed_vals.data() + packed_start, length,
+                vals.data() + start);
+    std::copy_n(sv_packed_col_indx.data() + packed_start, length,
+                col_indx.data() + start);
+  }
+  vals_ptr = vals.data();
+  col_indx_ptr = col_indx.data();
+  clear_parallel_solve_rows();
+  par_sv = {};
+}
+template void perflibs_csr<float>::unpack_parallel_solve_rows();
+template void perflibs_csr<double>::unpack_parallel_solve_rows();
+template void perflibs_csr<std::complex<float>>::unpack_parallel_solve_rows();
+template void perflibs_csr<std::complex<double>>::unpack_parallel_solve_rows();
 
 // Scale the input values and write them into the current matrix object
 template <typename T>
@@ -2128,14 +2240,35 @@ inline __attribute__((always_inline)) void spsm_notrans_kernel_dispatch(
       y_stride_row, y_stride_col, nrhs, alpha, row_start_indx, row_end_indx);
 }
 
-template <bool IsConj, typename T>
+template <bool IsConj, bool Packed, typename T>
 void spsv_csr_parallel(sparse_hint_value_internal uplo,
                        sparse_hint_value_internal diag, perflibs_int_t nrows,
                        const perflibs_int_t *row_ptr,
                        const perflibs_int_t *col_indx, const T *vals,
-                       const par_sv_t &par_sv, T *x, const T *y, T alpha) {
+                       const perflibs_int_t *packed_row_start,
+                       const perflibs_int_t *packed_row_length,
+                       perflibs_int_t packed_base, const par_sv_t &par_sv, T *x,
+                       const T *y, T alpha) {
 
-  const auto info = get_csr_triangular_solve_info(row_ptr, uplo, diag);
+  const perflibs_int_t base = [&]() {
+    if constexpr (Packed)
+      return packed_base;
+    else
+      return row_ptr[0];
+  }();
+  const auto info = get_csr_triangular_solve_info(base, uplo, diag);
+  const auto get_row_offset = [&](perflibs_int_t row) {
+    if constexpr (Packed)
+      return packed_row_start[row];
+    else
+      return row_ptr[row] - info.off;
+  };
+  const auto get_row_length = [&](perflibs_int_t row) {
+    if constexpr (Packed)
+      return packed_row_length[row];
+    else
+      return row_ptr[row + 1] - row_ptr[row];
+  };
 
   [[maybe_unused]] const auto nthreads =
       std::min(par_sv.nthreads, perflibs::sparse::omp::get_max_threads());
@@ -2159,10 +2292,10 @@ void spsv_csr_parallel(sparse_hint_value_internal uplo,
           auto i = par_sv.par_rows[ii];
           if (info.upper) {
             for (perflibs_int_t k = i; k > i - par_sv.chain_len[ii]; k--) {
-              const perflibs_int_t row_start_indx =
-                  row_ptr[k] - info.off + info.diag_lo;
+              const perflibs_int_t row_offset = get_row_offset(k);
+              const perflibs_int_t row_start_indx = row_offset + info.diag_lo;
               const perflibs_int_t row_end_indx =
-                  row_ptr[k + 1] - 1 - info.off - info.diag_hi;
+                  row_offset + get_row_length(k) - 1 - info.diag_hi;
               const perflibs_int_t diag_indx =
                   info.known_diag ? row_start_indx - 1 : -1;
               spsv_notrans_kernel<IsConj, T>(info.unit, diag_indx, k, info.off,
@@ -2171,10 +2304,10 @@ void spsv_csr_parallel(sparse_hint_value_internal uplo,
             }
           } else {
             for (perflibs_int_t k = i; k < i + par_sv.chain_len[ii]; k++) {
-              const perflibs_int_t row_start_indx =
-                  row_ptr[k] - info.off + info.diag_lo;
+              const perflibs_int_t row_offset = get_row_offset(k);
+              const perflibs_int_t row_start_indx = row_offset + info.diag_lo;
               const perflibs_int_t row_end_indx =
-                  row_ptr[k + 1] - 1 - info.off - info.diag_hi;
+                  row_offset + get_row_length(k) - 1 - info.diag_hi;
               const perflibs_int_t diag_indx =
                   info.known_diag ? row_end_indx + 1 : -1;
               spsv_notrans_kernel<IsConj, T>(info.unit, diag_indx, k, info.off,
@@ -2198,10 +2331,10 @@ void spsv_csr_parallel(sparse_hint_value_internal uplo,
           auto i = par_sv.par_rows[ii];
           if (info.upper) {
             for (perflibs_int_t k = i; k > i - par_sv.chain_len[ii]; k--) {
-              const perflibs_int_t row_start_indx =
-                  row_ptr[k] - info.off + info.diag_lo;
+              const perflibs_int_t row_offset = get_row_offset(k);
+              const perflibs_int_t row_start_indx = row_offset + info.diag_lo;
               const perflibs_int_t row_end_indx =
-                  row_ptr[k + 1] - 1 - info.off - info.diag_hi;
+                  row_offset + get_row_length(k) - 1 - info.diag_hi;
               const perflibs_int_t diag_indx =
                   info.known_diag ? row_start_indx - 1 : -1;
               spsv_notrans_kernel<IsConj, T>(info.unit, diag_indx, k, info.off,
@@ -2210,10 +2343,10 @@ void spsv_csr_parallel(sparse_hint_value_internal uplo,
             }
           } else {
             for (perflibs_int_t k = i; k < i + par_sv.chain_len[ii]; k++) {
-              const perflibs_int_t row_start_indx =
-                  row_ptr[k] - info.off + info.diag_lo;
+              const perflibs_int_t row_offset = get_row_offset(k);
+              const perflibs_int_t row_start_indx = row_offset + info.diag_lo;
               const perflibs_int_t row_end_indx =
-                  row_ptr[k + 1] - 1 - info.off - info.diag_hi;
+                  row_offset + get_row_length(k) - 1 - info.diag_hi;
               const perflibs_int_t diag_indx =
                   info.known_diag ? row_end_indx + 1 : -1;
               spsv_notrans_kernel<IsConj, T>(info.unit, diag_indx, k, info.off,
@@ -2550,18 +2683,40 @@ void spsv_csr(const perflibs_csr<T> &csr, sparse_hint_value_internal trans,
 
   // parallel, allocating code paths: transpose question has been handled by
   // converting to CSC at this point, conj is the only question left
-  if (perflibs::sparse::omp::is_mp && csr.par_sv.nthreads > 1 &&
+  const bool packed = !csr.sv_packed_row_start.empty();
+  const auto *solve_cols =
+      packed ? csr.sv_packed_col_indx.data() : csr.col_indx_ptr;
+  const auto *solve_vals = packed ? csr.sv_packed_vals.data() : csr.vals_ptr;
+  const auto *packed_row_start =
+      packed ? csr.sv_packed_row_start.data() : nullptr;
+  const auto *packed_row_length =
+      packed ? csr.sv_packed_row_length.data() : nullptr;
+  if (perflibs::sparse::omp::is_mp && (packed || csr.par_sv.nthreads > 1) &&
       !csr.par_sv.level_ptr.empty()) {
     if (trans == PERFLIBS_OPERATION_NOTRANS ||
         trans == PERFLIBS_OPERATION_TRANS) {
-      spsv_csr_parallel<false>(uplo, diag, csr.m, csr.row_ptr_ptr,
-                               csr.col_indx_ptr, csr.vals_ptr, csr.par_sv, x, y,
-                               alpha);
+      if (packed)
+        spsv_csr_parallel<false, true>(
+            uplo, diag, csr.m, csr.row_ptr_ptr, solve_cols, solve_vals,
+            packed_row_start, packed_row_length, csr.sv_packed_index_base,
+            csr.par_sv, x, y, alpha);
+      else
+        spsv_csr_parallel<false, false>(
+            uplo, diag, csr.m, csr.row_ptr_ptr, solve_cols, solve_vals,
+            packed_row_start, packed_row_length, csr.sv_packed_index_base,
+            csr.par_sv, x, y, alpha);
     } else if (trans == PERFLIBS_OPERATION_CONJTRANS ||
                trans == PERFLIBS_OPERATION_CONJNOTRANS) {
-      spsv_csr_parallel<true>(uplo, diag, csr.m, csr.row_ptr_ptr,
-                              csr.col_indx_ptr, csr.vals_ptr, csr.par_sv, x, y,
-                              alpha);
+      if (packed)
+        spsv_csr_parallel<true, true>(
+            uplo, diag, csr.m, csr.row_ptr_ptr, solve_cols, solve_vals,
+            packed_row_start, packed_row_length, csr.sv_packed_index_base,
+            csr.par_sv, x, y, alpha);
+      else
+        spsv_csr_parallel<true, false>(
+            uplo, diag, csr.m, csr.row_ptr_ptr, solve_cols, solve_vals,
+            packed_row_start, packed_row_length, csr.sv_packed_index_base,
+            csr.par_sv, x, y, alpha);
     }
   } else { // serial, no allocating code paths
     if (trans == PERFLIBS_OPERATION_NOTRANS ||
@@ -3103,10 +3258,14 @@ spmat_update_csr(perflibs_spmat_impl_t<T> *impl, perflibs_int_t n_updates,
   auto index_base = impl->index_base;
 
   auto row_ptr_orig = impl->csr.row_ptr_ptr;
-  auto col_indx_orig = impl->csr.col_indx_ptr;
-  auto vals_orig = const_cast<T *>(impl->csr.vals_ptr);
+  const bool packed = impl->spmat_format == perflibs_format_packed_spsv;
+  auto col_indx_orig =
+      packed ? impl->csr.sv_packed_col_indx.data() : impl->csr.col_indx_ptr;
+  auto vals_orig = packed ? impl->csr.sv_packed_vals.data()
+                          : const_cast<T *>(impl->csr.vals_ptr);
 
-  auto is_unit = impl->diag == PERFLIBS_SPARSE_DIAG_UNIT;
+  auto is_unit = impl->diag == PERFLIBS_SPARSE_DIAG_UNIT ||
+                 impl->diag == PERFLIBS_SPARSE_DIAG_KNOWN_UNIT;
 
   for (auto i = 0; i < n_updates; i++) {
     auto row_num = row_indx[i] - index_base;
@@ -3117,12 +3276,19 @@ spmat_update_csr(perflibs_spmat_impl_t<T> *impl, perflibs_int_t n_updates,
       return update_matrix_error(impl->error_handle, i + index_base);
     } else {
       bool success = false;
-      for (auto j = row_ptr_orig[row_num] - index_base;
-           j < row_ptr_orig[row_num + 1] - index_base; j++) {
+      const auto row_start = packed ? impl->csr.sv_packed_row_start[row_num]
+                                    : row_ptr_orig[row_num] - index_base;
+      const auto row_length =
+          packed ? impl->csr.sv_packed_row_length[row_num]
+                 : row_ptr_orig[row_num + 1] - row_ptr_orig[row_num];
+      const auto row_end = row_start + row_length;
+      for (auto j = row_start; j < row_end; j++) {
         if (col_indx_orig[j] == col_indx[i]) {
           vals_orig[j] = vals[i];
           if (row_num == col_num && is_unit && vals[i] != T(1)) {
-            impl->diag = PERFLIBS_SPARSE_DIAG_NON_UNIT;
+            impl->diag = impl->diag == PERFLIBS_SPARSE_DIAG_KNOWN_UNIT
+                             ? PERFLIBS_SPARSE_DIAG_KNOWN_NON_UNIT
+                             : PERFLIBS_SPARSE_DIAG_NON_UNIT;
           }
           success = true;
           break;

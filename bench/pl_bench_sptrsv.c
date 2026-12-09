@@ -294,6 +294,9 @@ int main(int argc, char **argv) {
         "create A failed");
   check(perflibs_spmat_hint(A, PERFLIBS_SPARSE_HINT_SPSV_OPERATION, operation),
         "set SpSV operation hint failed");
+  check(perflibs_spmat_hint(A, PERFLIBS_SPARSE_HINT_SPSV_PACKING,
+                           PERFLIBS_SPARSE_SPSV_PACKING_SOLVE_ORDER),
+        "set SpSV packing hint failed");
   check(perflibs_spsv_optimize(A), "optimize failed");
 
   check(perflibs_spsv_exec_d(operation, A, x, 1.0, y), "first solve failed");

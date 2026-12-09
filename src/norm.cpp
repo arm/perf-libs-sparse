@@ -9,6 +9,7 @@
 
 #include "block_sparse_rows.hpp"
 #include "compressed_sparse_columns.hpp"
+#include "convert.hpp"
 #include "coordinate_list.hpp"
 #include "dense.hpp"
 #include "inf_norm_csr.hpp"
@@ -191,6 +192,11 @@ perflibs_status_t spnorm_exec(perflibs_spmat_top_t *A, perflibs_sparse_norm nrm,
   }
 
   auto impl = reinterpret_cast<perflibs_spmat_impl_t<T> *>(A->impl);
+  if (impl->spmat_format == perflibs_format_packed_spsv) {
+    auto status = convert(perflibs_format_csr, impl);
+    if (status != PERFLIBS_STATUS_SUCCESS)
+      return status;
+  }
 
   // Return early if there are no non-zero values
   // This includes the perflibs_format_null format

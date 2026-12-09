@@ -778,6 +778,22 @@ if(SPARSE_ENABLE_TESTS)
     list(APPEND SPARSE_C_TEST_TARGETS ${_tgt})
   endforeach()
 
+  if(SPARSE_ENABLE_OPENMP AND TARGET sparse_shared)
+    add_executable(packed_spsv_format_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/packed_spsv_format.cpp")
+    target_include_directories(packed_spsv_format_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/include"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(packed_spsv_format_test PRIVATE sparse_shared
+      "${_SPARSE_BLAS_TARGET}" "${_SPARSE_CBLAS_TARGET}")
+    target_compile_definitions(packed_spsv_format_test PRIVATE
+      PERFLIBS_SUPPRESS_DEPRECATED_WARNINGS)
+    add_test(NAME packed_spsv_format COMMAND packed_spsv_format_test)
+    set_tests_properties(packed_spsv_format PROPERTIES
+      ENVIRONMENT "OMP_NUM_THREADS=4")
+    list(APPEND SPARSE_C_TEST_TARGETS packed_spsv_format_test)
+  endif()
+
   add_custom_target(build_tests DEPENDS ${SPARSE_C_TEST_TARGETS})
 endif()
 

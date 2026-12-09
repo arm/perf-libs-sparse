@@ -70,6 +70,10 @@ int main() {
                (double)x[i], (double)alpha);
   }
 
+  CHECK_STATUS_EQ(
+      perflibs_spsv_exec_s(PERFLIBS_SPARSE_OPERATION_TRANS, mat, x, alpha, rhs),
+      PERFLIBS_STATUS_EXECUTION_FAILURE);
+
   // Next, double check the expected behaviour of an error being returned in
   // the special case if we provide the wrong transpose hint for a supernodal
   // matrix

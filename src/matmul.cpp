@@ -355,6 +355,16 @@ perflibs_status_t spmm_exec_checked(enum sparse_hint_value_internal transA,
   auto impl_B = reinterpret_cast<perflibs_spmat_impl_t<T> *>(B->impl);
   auto impl_C = reinterpret_cast<perflibs_spmat_impl_t<T> *>(C->impl);
 
+  // SpMM expects ordinary sparse formats. Restore any SpSV-only storage
+  // before choosing a multiplication path.
+  for (auto *impl : {impl_A, impl_B, impl_C}) {
+    if (impl->spmat_format == perflibs_format_packed_spsv) {
+      auto status = convert(perflibs_format_csr, impl);
+      if (status != PERFLIBS_STATUS_SUCCESS)
+        return status;
+    }
+  }
+
   const bool c_is_null = impl_C->spmat_format == perflibs_format_null;
 
   auto m = transA == PERFLIBS_OPERATION_NOTRANS ||
@@ -894,6 +904,14 @@ spelmm_check_params(perflibs_sparse_hint_value transA,
   auto impl_A = reinterpret_cast<perflibs_spmat_impl_t<T> *>(A->impl);
   auto impl_B = reinterpret_cast<perflibs_spmat_impl_t<T> *>(B->impl);
   auto impl_C = reinterpret_cast<perflibs_spmat_impl_t<T> *>(C->impl);
+
+  for (auto *impl : {impl_A, impl_B, impl_C}) {
+    if (impl->spmat_format == perflibs_format_packed_spsv) {
+      auto status = convert(perflibs_format_csr, impl);
+      if (status != PERFLIBS_STATUS_SUCCESS)
+        return status;
+    }
+  }
 
   if (!(transA == PERFLIBS_SPARSE_OPERATION_NOTRANS ||
         transA == PERFLIBS_SPARSE_OPERATION_TRANS ||

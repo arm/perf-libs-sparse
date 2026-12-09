@@ -56,8 +56,8 @@ int main() {
 
   // Standard execution flow: choose the dense separator before the optimize and
   // then solve.
-  CHECK_STATUS(perflibs_spmat_hint(mat, PERFLIBS_SPARSE_HINT_SPSV_STRATEGY,
-                                   PERFLIBS_SPARSE_SPSV_STRAT_SEPARATOR_DENSE));
+  CHECK_STATUS(perflibs_spmat_hint(mat, PERFLIBS_SPARSE_HINT_SPSV_SEPARATOR,
+                                   PERFLIBS_SPARSE_SPSV_SEPARATOR_DENSE));
 
   CHECK_STATUS(perflibs_spsv_optimize(mat));
 
@@ -82,9 +82,8 @@ int main() {
       &mat, m, n, nsuper, nparts, super_row_ptr, super_col_indx, row_indx,
       col_ptr, vals, part_indx, 0));
 
-  CHECK_STATUS(
-      perflibs_spmat_hint(mat, PERFLIBS_SPARSE_HINT_SPSV_STRATEGY,
-                          PERFLIBS_SPARSE_SPSV_STRAT_SEPARATOR_SPARSE));
+  CHECK_STATUS(perflibs_spmat_hint(mat, PERFLIBS_SPARSE_HINT_SPSV_SEPARATOR,
+                                   PERFLIBS_SPARSE_SPSV_SEPARATOR_SPARSE));
 
   CHECK_STATUS(perflibs_spsv_optimize(mat));
 
@@ -100,8 +99,8 @@ int main() {
                test_i64(i), (double)x[i], (double)alpha);
   }
 
-  CHECK_STATUS(perflibs_spmat_hint(mat, PERFLIBS_SPARSE_HINT_SPSV_STRATEGY,
-                                   PERFLIBS_SPARSE_SPSV_STRAT_SEPARATOR_DENSE));
+  CHECK_STATUS(perflibs_spmat_hint(mat, PERFLIBS_SPARSE_HINT_SPSV_SEPARATOR,
+                                   PERFLIBS_SPARSE_SPSV_SEPARATOR_DENSE));
 
   CHECK_STATUS(perflibs_spsv_optimize(mat));
 

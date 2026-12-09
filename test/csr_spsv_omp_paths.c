@@ -224,6 +224,8 @@ static int test_lower_triangular_parallel_path() {
                                    PERFLIBS_SPARSE_OPERATION_NOTRANS));
   CHECK_STATUS(perflibs_spmat_hint(A, PERFLIBS_SPARSE_HINT_SPSV_INVOCATIONS,
                                    PERFLIBS_SPARSE_INVOCATIONS_MANY));
+  CHECK_STATUS(perflibs_spmat_hint(A, PERFLIBS_SPARSE_HINT_SPSV_PACKING,
+                                   PERFLIBS_SPARSE_SPSV_PACKING_SOLVE_ORDER));
   CHECK_STATUS(perflibs_spsv_optimize(A));
 
   for (perflibs_int_t i = 0; i < n; ++i) {
@@ -235,6 +237,78 @@ static int test_lower_triangular_parallel_path() {
   for (perflibs_int_t i = 0; i < n; ++i) {
     CHECK_DOUBLE_NEAR(x[i], 1.0, 1e-12);
   }
+
+  // Exports must retain the input CSR ordering after the solve has packed
+  // its private rows.
+  perflibs_int_t out_m, out_n;
+  perflibs_int_t *out_ptr = NULL, *out_cols = NULL;
+  double *out_vals = NULL;
+  CHECK_STATUS(perflibs_spmat_export_csr_d(A, 0, &out_m, &out_n, &out_ptr,
+                                           &out_cols, &out_vals));
+  CHECK_INT_EQ(out_m, n);
+  CHECK_INT_EQ(out_n, n);
+  for (perflibs_int_t i = 0; i <= n; ++i)
+    CHECK_INT_EQ(out_ptr[i], row_ptr[i]);
+  for (perflibs_int_t i = 0; i < nnz; ++i) {
+    CHECK_INT_EQ(out_cols[i], col_indx[i]);
+    CHECK_DOUBLE_NEAR(out_vals[i], vals[i], 1e-12);
+  }
+  free(out_ptr);
+  free(out_cols);
+  free(out_vals);
+
+  // Update an off-diagonal and a diagonal entry after optimization. Both
+  // the packed solve and exported original CSR must see the new values.
+  const perflibs_int_t update_rows[2] = {193, 194};
+  const perflibs_int_t update_cols[2] = {192, 194};
+  const double update_vals[2] = {0.5, vals[row_ptr[194]] + 1.0};
+  CHECK_STATUS(
+      perflibs_spmat_update_d(A, 2, update_rows, update_cols, update_vals));
+  vals[row_ptr[193] + 1] = update_vals[0];
+  vals[row_ptr[194]] = update_vals[1];
+  rhs[193] += 0.25;
+  rhs[194] += 1.0;
+
+  CHECK_STATUS(perflibs_spmat_export_csr_d(A, 1, &out_m, &out_n, &out_ptr,
+                                           &out_cols, &out_vals));
+  for (perflibs_int_t i = 0; i <= n; ++i)
+    CHECK_INT_EQ(out_ptr[i], row_ptr[i] + 1);
+  for (perflibs_int_t i = 0; i < nnz; ++i) {
+    CHECK_INT_EQ(out_cols[i], col_indx[i] + 1);
+    CHECK_DOUBLE_NEAR(out_vals[i], vals[i], 1e-12);
+  }
+  free(out_ptr);
+  free(out_cols);
+  free(out_vals);
+
+  for (perflibs_int_t i = 0; i < n; ++i)
+    x[i] = 0.0;
+  CHECK_STATUS(
+      perflibs_spsv_exec_d(PERFLIBS_SPARSE_OPERATION_NOTRANS, A, x, 1.0, rhs));
+  for (perflibs_int_t i = 0; i < n; ++i)
+    CHECK_DOUBLE_NEAR(x[i], 1.0, 1e-12);
+
+  CHECK_STATUS(perflibs_spscale_exec_d(0.5, A));
+  for (perflibs_int_t i = 0; i < n; ++i) {
+    x[i] = 0.0;
+    rhs[i] *= 0.5;
+  }
+  CHECK_STATUS(
+      perflibs_spsv_exec_d(PERFLIBS_SPARSE_OPERATION_NOTRANS, A, x, 1.0, rhs));
+  for (perflibs_int_t i = 0; i < n; ++i)
+    CHECK_DOUBLE_NEAR(x[i], 1.0, 1e-12);
+
+  CHECK_STATUS(perflibs_spmat_export_csr_d(A, 0, &out_m, &out_n, &out_ptr,
+                                           &out_cols, &out_vals));
+  for (perflibs_int_t i = 0; i <= n; ++i)
+    CHECK_INT_EQ(out_ptr[i], row_ptr[i]);
+  for (perflibs_int_t i = 0; i < nnz; ++i) {
+    CHECK_INT_EQ(out_cols[i], col_indx[i]);
+    CHECK_DOUBLE_NEAR(out_vals[i], vals[i] * 0.5, 1e-12);
+  }
+  free(out_ptr);
+  free(out_cols);
+  free(out_vals);
 
   CHECK_STATUS(perflibs_spmat_destroy(A));
   free(row_ptr);
@@ -265,15 +339,27 @@ static int test_upper_triangular_parallel_path() {
 
   build_upper_triangular_blocks(blocks, block_size, row_ptr, col_indx, vals,
                                 rhs);
+  // Exercise the known-unit diagonal optimization, then change a diagonal
+  // value after optimization below.
+  for (perflibs_int_t i = 0; i < n; ++i) {
+    rhs[i] += 1.0 - vals[row_ptr[i]];
+    vals[row_ptr[i]] = 1.0;
+  }
+  for (perflibs_int_t i = 0; i <= n; ++i)
+    ++row_ptr[i];
+  for (perflibs_int_t i = 0; i < nnz; ++i)
+    ++col_indx[i];
 
   CHECK_STATUS(
-      perflibs_spmat_create_csr_d(&A, n, n, row_ptr, col_indx, vals, 0));
+      perflibs_spmat_create_csr_d(&A, n, n, row_ptr, col_indx, vals, 1));
   CHECK_STATUS(perflibs_spmat_hint(A, PERFLIBS_SPARSE_HINT_STRUCTURE,
                                    PERFLIBS_SPARSE_STRUCTURE_TRIANGULAR));
   CHECK_STATUS(perflibs_spmat_hint(A, PERFLIBS_SPARSE_HINT_SPSV_OPERATION,
                                    PERFLIBS_SPARSE_OPERATION_NOTRANS));
   CHECK_STATUS(perflibs_spmat_hint(A, PERFLIBS_SPARSE_HINT_SPSV_INVOCATIONS,
                                    PERFLIBS_SPARSE_INVOCATIONS_MANY));
+  CHECK_STATUS(perflibs_spmat_hint(A, PERFLIBS_SPARSE_HINT_SPSV_PACKING,
+                                   PERFLIBS_SPARSE_SPSV_PACKING_SOLVE_ORDER));
   CHECK_STATUS(perflibs_spsv_optimize(A));
 
   for (perflibs_int_t i = 0; i < n; ++i) {
@@ -285,6 +371,63 @@ static int test_upper_triangular_parallel_path() {
   for (perflibs_int_t i = 0; i < n; ++i) {
     CHECK_DOUBLE_NEAR(x[i], 1.0, 1e-12);
   }
+
+  const perflibs_int_t update_row = 1, update_col = 1;
+  const double update_val = 2.0;
+  CHECK_STATUS(
+      perflibs_spmat_update_d(A, 1, &update_row, &update_col, &update_val));
+  rhs[0] += 1.0;
+  vals[0] = 2.0;
+  for (perflibs_int_t i = 0; i < n; ++i)
+    x[i] = 0.0;
+  CHECK_STATUS(
+      perflibs_spsv_exec_d(PERFLIBS_SPARSE_OPERATION_NOTRANS, A, x, 1.0, rhs));
+  for (perflibs_int_t i = 0; i < n; ++i)
+    CHECK_DOUBLE_NEAR(x[i], 1.0, 1e-12);
+
+  perflibs_int_t out_m, out_n;
+  perflibs_int_t *out_ptr = NULL, *out_cols = NULL;
+  double *out_vals = NULL;
+  CHECK_STATUS(perflibs_spmat_export_csr_d(A, 1, &out_m, &out_n, &out_ptr,
+                                           &out_cols, &out_vals));
+  CHECK_INT_EQ(out_m, n);
+  CHECK_INT_EQ(out_n, n);
+  for (perflibs_int_t i = 0; i <= n; ++i)
+    CHECK_INT_EQ(out_ptr[i], row_ptr[i]);
+  for (perflibs_int_t i = 0; i < nnz; ++i) {
+    CHECK_INT_EQ(out_cols[i], col_indx[i]);
+    CHECK_DOUBLE_NEAR(out_vals[i], vals[i], 1e-12);
+  }
+  free(out_ptr);
+  free(out_cols);
+  free(out_vals);
+
+  // CSC export converts a copy of the packed matrix, leaving A optimized.
+  perflibs_int_t *out_rows = NULL, *out_colptr = NULL;
+  out_vals = NULL;
+  CHECK_STATUS(perflibs_spmat_export_csc_d(A, 0, &out_m, &out_n, &out_rows,
+                                           &out_colptr, &out_vals));
+  CHECK_INT_EQ(out_colptr[n], nnz);
+  CHECK_INT_EQ(out_rows[out_colptr[0]], 0);
+  CHECK_DOUBLE_NEAR(out_vals[out_colptr[0]], 2.0, 1e-12);
+  free(out_rows);
+  free(out_colptr);
+  free(out_vals);
+
+  // A different operation converts A itself back to ordinary CSR.
+  double *product = (double *)calloc(n, sizeof(double));
+  CHECK_TRUE(product != NULL, "allocation failure in packed-format test");
+  CHECK_STATUS(perflibs_spmv_exec_d(PERFLIBS_SPARSE_OPERATION_NOTRANS, 1.0, A,
+                                    x, 0.0, product));
+  for (perflibs_int_t i = 0; i < n; ++i)
+    CHECK_DOUBLE_NEAR(product[i], rhs[i], 1e-12);
+  free(product);
+  for (perflibs_int_t i = 0; i < n; ++i)
+    x[i] = 0.0;
+  CHECK_STATUS(
+      perflibs_spsv_exec_d(PERFLIBS_SPARSE_OPERATION_NOTRANS, A, x, 1.0, rhs));
+  for (perflibs_int_t i = 0; i < n; ++i)
+    CHECK_DOUBLE_NEAR(x[i], 1.0, 1e-12);
 
   CHECK_STATUS(perflibs_spmat_destroy(A));
   free(row_ptr);
