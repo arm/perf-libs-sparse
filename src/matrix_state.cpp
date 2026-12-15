@@ -110,6 +110,7 @@ perflibs_status_t scale_matrix(perflibs_sparse_hint_value trans, T alpha,
     }
   case (perflibs_format_identity):
   case (perflibs_format_scs):
+  case (perflibs_format_packed_spsv):
     convert(perflibs_format_csr,
             impl_A); // Convert to CSR and then fall through to handle as CSR in
                      // the next case
@@ -379,11 +380,20 @@ perflibs_status_t set_hint(perflibs_spmat_impl_t<T> *impl,
     }
     break;
 
-  case PERFLIBS_SPARSE_HINT_SPSV_STRATEGY:
-    if (value == PERFLIBS_SPARSE_SPSV_STRAT_UNSET ||
-        value == PERFLIBS_SPARSE_SPSV_STRAT_SEPARATOR_SPARSE ||
-        value == PERFLIBS_SPARSE_SPSV_STRAT_SEPARATOR_DENSE) {
-      impl->userhint_spsv_strat = value;
+  case PERFLIBS_SPARSE_HINT_SPSV_SEPARATOR:
+    if (value == PERFLIBS_SPARSE_SPSV_SEPARATOR_UNSET ||
+        value == PERFLIBS_SPARSE_SPSV_SEPARATOR_SPARSE ||
+        value == PERFLIBS_SPARSE_SPSV_SEPARATOR_DENSE) {
+      impl->userhint_spsv_separator = value;
+    } else {
+      return PERFLIBS_STATUS_INPUT_PARAMETER_ERROR;
+    }
+    break;
+
+  case PERFLIBS_SPARSE_HINT_SPSV_PACKING:
+    if (value == PERFLIBS_SPARSE_SPSV_PACKING_UNSET ||
+        value == PERFLIBS_SPARSE_SPSV_PACKING_SOLVE_ORDER) {
+      impl->userhint_spsv_packing = value;
     } else {
       return PERFLIBS_STATUS_INPUT_PARAMETER_ERROR;
     }

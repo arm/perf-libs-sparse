@@ -114,6 +114,11 @@ perflibs_status_t spmv_exec(perflibs_sparse_hint_value trans, T alpha,
                             perflibs_spmat_top_t *A, const T *x, T beta, T *y) {
 
   auto impl = reinterpret_cast<perflibs_spmat_impl_t<T> *>(A->impl);
+  if (impl->spmat_format == perflibs_format_packed_spsv) {
+    auto status = convert(perflibs_format_csr, impl);
+    if (status != PERFLIBS_STATUS_SUCCESS)
+      return status;
+  }
 
   // Fall back to CSR if the hint used for optimization disagrees with the one
   // used here for exec, and invalidate any parallel setup (if it was already
@@ -175,6 +180,7 @@ bool spmv_realloc_data_first_touch(perflibs_spmat_impl_t<T> *impl,
     impl->csr.gen_data_vectors_mv();
     return true;
   case perflibs_format_scs:
+  case perflibs_format_packed_spsv:
   case perflibs_format_dense:
   case perflibs_format_identity:
   case perflibs_format_null:
@@ -558,7 +564,8 @@ perflibs_status_t spmat_update(perflibs_spmat_top_t *A,
     return PERFLIBS_STATUS_INPUT_PARAMETER_ERROR;
   }
 
-  if (impl->spmat_format == perflibs_format_csr) {
+  if (impl->spmat_format == perflibs_format_csr ||
+      impl->spmat_format == perflibs_format_packed_spsv) {
     return spmat_update_csr(impl, n_updates, row_indx, col_indx, vals);
   } else if (impl->spmat_format == perflibs_format_csc) {
     return spmat_update_csc(impl, n_updates, row_indx, col_indx, vals);
@@ -597,6 +604,11 @@ template perflibs_status_t spmat_update<std::complex<double>>(
 template <typename T>
 perflibs_status_t spmv_optimize(perflibs_spmat_impl_t<T> *impl) {
 
+  if (impl->spmat_format == perflibs_format_packed_spsv) {
+    auto status = convert(perflibs_format_csr, impl);
+    if (status != PERFLIBS_STATUS_SUCCESS)
+      return status;
+  }
   if (is_special(impl->spmat_format)) {
     return PERFLIBS_STATUS_SUCCESS;
   }

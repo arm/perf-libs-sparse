@@ -131,6 +131,10 @@ perflibs_status_t convert(spmat_format_t dest_format,
       mat_impl.csr = identity2csr<T>(mat_impl.n);
       mat_impl.spmat_format = perflibs_format_csr;
       break;
+    case (perflibs_format_packed_spsv):
+      mat_impl.csr.unpack_parallel_solve_rows();
+      mat_impl.spmat_format = perflibs_format_csr;
+      break;
     case (perflibs_format_scs):
       mat_impl.csr = scs2csr<T>(mat_impl.scs);
       mat_impl.scs = {};
@@ -181,6 +185,7 @@ perflibs_status_t convert(spmat_format_t dest_format,
     case (perflibs_format_null):
     case (perflibs_format_identity):
     case (perflibs_format_supernodal):
+    case (perflibs_format_packed_spsv):
     case (perflibs_format_scs): // We don't want to use this function to convert
                                 // to SCS - this is to be done via auditioning
       return PERFLIBS_STATUS_EXECUTION_FAILURE;

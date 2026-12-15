@@ -71,6 +71,26 @@ template <typename T> struct perflibs_csr {
   /// A type containing details of the sparse triangular solve parallel setup
   par_sv_t par_sv;
 
+  // par_sv_t holds the solve schedule used by CSR and CSC. These arrays own
+  // the packed CSR data needed by updates and conversion. Starts and lengths
+  // are indexed by original row, so ordinary CSR can be reconstructed without
+  // retaining its row pointers.
+  std::vector<perflibs_int_t> sv_packed_row_start;
+  std::vector<perflibs_int_t> sv_packed_row_length;
+  perflibs::sparse::pod_vector<perflibs_int_t> sv_packed_col_indx;
+  perflibs::sparse::pod_vector<T> sv_packed_vals;
+  perflibs_int_t sv_packed_index_base = 0;
+
+  void pack_parallel_solve_rows(bool upper);
+  void unpack_parallel_solve_rows();
+  void clear_parallel_solve_rows() {
+    std::vector<perflibs_int_t>().swap(sv_packed_row_start);
+    std::vector<perflibs_int_t>().swap(sv_packed_row_length);
+    sv_packed_col_indx.clear();
+    sv_packed_vals.clear();
+    sv_packed_index_base = 0;
+  }
+
   /**
    * Constructor of an empty matrix
    */

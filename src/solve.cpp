@@ -67,7 +67,8 @@ static perflibs_int_t largest_divisor_not_greater_than(perflibs_int_t value,
 // COO and SCS use the generic multi-RHS SpSM kernel after conversion.
 static bool supports_generic_spsm_kernel(spmat_format_t format) {
   return format == perflibs_format_csr || format == perflibs_format_csc ||
-         format == perflibs_format_coo || format == perflibs_format_scs;
+         format == perflibs_format_coo || format == perflibs_format_scs ||
+         format == perflibs_format_packed_spsv;
 }
 
 template <typename T>
@@ -148,7 +149,8 @@ perflibs_status_t call_spsv(perflibs_sparse_hint_value trans,
   auto i_uplo = (sparse_hint_value_internal)impl->shape;
   auto i_diag = (sparse_hint_value_internal)impl->diag;
 
-  if (impl->spmat_format == perflibs_format_csr) {
+  if (impl->spmat_format == perflibs_format_csr ||
+      impl->spmat_format == perflibs_format_packed_spsv) {
     spsv_csr<T>(impl->csr, i_trans, i_uplo, i_diag, x, y, alpha);
   } else if (impl->spmat_format == perflibs_format_csc) {
     spsv_csc<T>(impl->csc, i_trans, i_uplo, i_diag, x, y, alpha);
@@ -177,6 +179,51 @@ perflibs_status_t call_spsv(perflibs_sparse_hint_value trans,
   }
   return PERFLIBS_STATUS_SUCCESS;
 };
+
+template <typename T>
+static perflibs_status_t
+ensure_spsv_operation_compatible(perflibs_sparse_hint_value trans,
+                                 perflibs_spmat_impl_t<T> *impl) {
+  // Supernodal SpSV is valid for the operation used during optimization.
+  // Changing operation requires rebuilding the supernodal representation.
+  if (impl->spmat_format == perflibs_format_supernodal) {
+    return trans == impl->userhint_spsv_op ? PERFLIBS_STATUS_SUCCESS
+                                           : PERFLIBS_STATUS_EXECUTION_FAILURE;
+  }
+
+  // A packed or parallel CSR decomposition is prepared for NOTRANS; a
+  // parallel CSC decomposition is prepared for a transpose. A hint can be
+  // changed after optimization, so check the stored format as well as the
+  // SpSV hint before reusing a decomposition. One-RHS SpSM uses this path too.
+  const bool stale_decomposition =
+      (impl->spmat_format == perflibs_format_packed_spsv &&
+       trans != PERFLIBS_SPARSE_OPERATION_NOTRANS) ||
+      (impl->spmat_format == perflibs_format_csr &&
+       trans != PERFLIBS_SPARSE_OPERATION_NOTRANS &&
+       !impl->csr.par_sv.level_ptr.empty()) ||
+      (impl->spmat_format == perflibs_format_csc &&
+       trans == PERFLIBS_SPARSE_OPERATION_NOTRANS &&
+       !impl->csc.par_sv.level_ptr.empty());
+  if (trans == impl->userhint_spsv_op && !stale_decomposition) {
+    return PERFLIBS_STATUS_SUCCESS;
+  }
+
+  // Here the operation differs from the SpSV hint or an existing parallel
+  // decomposition is incompatible with it; supernodal was handled above.
+  // Use CSR for the fallback solve and discard parallel setup below. Identity
+  // and null matrices have no storage to convert.
+  if (impl->spmat_format != perflibs_format_identity &&
+      impl->spmat_format != perflibs_format_null) {
+    auto status = convert(perflibs_format_csr, impl);
+    if (status != PERFLIBS_STATUS_SUCCESS) {
+      return status;
+    }
+    impl->userhint_spsv_op = trans;
+  }
+  impl->csr.par_sv = {};
+  impl->csr.clear_parallel_solve_rows();
+  return PERFLIBS_STATUS_SUCCESS;
+}
 
 template <typename T>
 perflibs_status_t
@@ -237,6 +284,14 @@ call_spsm(perflibs_sparse_hint_value trans, perflibs_spmat_impl_t<T> *impl,
   }
 
   if (nrhs == 1) {
+    if (impl->spmat_format == perflibs_format_csr ||
+        impl->spmat_format == perflibs_format_csc ||
+        impl->spmat_format == perflibs_format_packed_spsv) {
+      auto status = ensure_spsv_operation_compatible(trans, impl);
+      if (status != PERFLIBS_STATUS_SUCCESS) {
+        return status;
+      }
+    }
     return call_spsm_fallback(trans, impl, X, x_stride_row, x_stride_col, alpha,
                               Y, y_stride_row, y_stride_col, nrhs);
   }
@@ -352,20 +407,9 @@ perflibs_status_t spsv_exec(perflibs_sparse_hint_value trans,
 
   auto impl = reinterpret_cast<perflibs_spmat_impl_t<T> *>(A->impl);
 
-  // Fall back to CSR if the hint used for optimization disagrees with the one
-  // used here for exec, and invalidate any parallel setup (if it was already
-  // CSR). That is, except for the supernodal format where the hint needs to
-  // match.
-  if (trans != impl->userhint_spsv_op) {
-    if (impl->spmat_format == perflibs_format_supernodal) {
-      return PERFLIBS_STATUS_EXECUTION_FAILURE;
-    }
-    if (impl->spmat_format != perflibs_format_identity &&
-        impl->spmat_format != perflibs_format_null) {
-      convert(perflibs_format_csr, impl);
-      impl->userhint_spsv_op = trans;
-    }
-    impl->csr.par_sv = {};
+  auto status = ensure_spsv_operation_compatible(trans, impl);
+  if (status != PERFLIBS_STATUS_SUCCESS) {
+    return status;
   }
 
   return spsv_exec_impl<T>(trans, impl, x, alpha, y);
@@ -634,6 +678,7 @@ perflibs_status_t spsm_exec(perflibs_sparse_hint_value trans,
       impl_A->userhint_spsv_op = trans;
     }
     impl_A->csr.par_sv = {};
+    impl_A->csr.clear_parallel_solve_rows();
   }
 
   return spsm_exec_impl<T>(trans, impl_A, X, alpha, Y);
@@ -676,9 +721,10 @@ void spsv_thread_throttle(perflibs_spmat_impl_t<T> *impl) {
 
   // Get a pointer to nthreads, the value we want to optimize
   // The matrix is setup either as CSR or CSC (see spsv_optimize)
-  int *nthreads =
-      &(impl->spmat_format == perflibs_format_csr ? impl->csr.par_sv.nthreads
-                                                  : impl->csc.par_sv.nthreads);
+  int *nthreads = &(impl->spmat_format == perflibs_format_csr ||
+                            impl->spmat_format == perflibs_format_packed_spsv
+                        ? impl->csr.par_sv.nthreads
+                        : impl->csc.par_sv.nthreads);
 
   if (verbose)
     printf("starting nthreads = %d\n", *nthreads);
@@ -858,14 +904,22 @@ perflibs_status_t spsv_optimize(perflibs_spmat_impl_t<T> *impl) {
     }
   }
 
+  // Re-optimization starts from the logical CSR matrix.
+  if (impl->spmat_format == perflibs_format_packed_spsv) {
+    auto status = convert(perflibs_format_csr, impl);
+    if (status != PERFLIBS_STATUS_SUCCESS)
+      return status;
+  }
+
   auto decide_diag = [&]() {
     // If the diagonals are all in the 'expected' position for CSR/CSC matrices,
     // then we can use a faster kernel which does not check whether every
     // element is a diagonal
+    bool is_lower = impl->shape == PERFLIBS_SPARSE_SHAPE_LOWER_TRIANGULAR;
     bool known_diag = impl->spmat_format == perflibs_format_csr
-                          ? impl->csr.diag_in_place(impl->shape)
+                          ? impl->csr.diag_in_place(is_lower)
                       : impl->spmat_format == perflibs_format_csc
-                          ? impl->csc.diag_in_place(impl->shape)
+                          ? impl->csc.diag_in_place(is_lower)
                           : false;
     if (known_diag) {
       impl->diag = impl->diag == PERFLIBS_SPARSE_DIAG_UNIT
@@ -914,10 +968,10 @@ perflibs_status_t spsv_optimize(perflibs_spmat_impl_t<T> *impl) {
           impl->supernodal.separator->impl);
 
       // Solve a dense separator with cblas_trsv instead of the sparse kernel
-      const auto sep_hint = impl->userhint_spsv_strat;
+      const auto sep_hint = impl->userhint_spsv_separator;
       const bool dense_sep =
-          sep_hint == PERFLIBS_SPARSE_SPSV_STRAT_SEPARATOR_DENSE ||
-          (sep_hint == PERFLIBS_SPARSE_SPSV_STRAT_UNSET &&
+          sep_hint == PERFLIBS_SPARSE_SPSV_SEPARATOR_DENSE ||
+          (sep_hint == PERFLIBS_SPARSE_SPSV_SEPARATOR_UNSET &&
            use_dense_separator(sep));
       if (dense_sep) {
         auto conv = convert(perflibs_format_dense, sep);
@@ -1079,6 +1133,13 @@ perflibs_status_t spsv_optimize(perflibs_spmat_impl_t<T> *impl) {
         // After the parallel setup and before thread throttling, find out
         // whether diagonal elements are all in known positions or not
         decide_diag();
+        if (impl->spmat_format == perflibs_format_csr && !is_trans &&
+            impl->userhint_spsv_packing ==
+                PERFLIBS_SPARSE_SPSV_PACKING_SOLVE_ORDER) {
+          impl->csr.pack_parallel_solve_rows(
+              impl->shape == PERFLIBS_SPARSE_SHAPE_UPPER_TRIANGULAR);
+          impl->spmat_format = perflibs_format_packed_spsv;
+        }
 
         // If we are not in a parallel region already then apply thread
         // throttling If we are in a parallel region, then do not, since we most

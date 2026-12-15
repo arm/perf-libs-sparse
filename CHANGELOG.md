@@ -19,8 +19,15 @@ All notable changes to `perf-libs-sparse` are documented in this file.
   view with transpose semantics reversed.
 - Made `SpMV` optimization reproducibility-aware. When reproducibility mode is
   enabled, optimization bypasses timing-based auditioning.
+- Added an SpSV packing hint for owned parallel CSR matrices. The packed
+  format stores rows in level work order, retains original vector indices,
+  and releases the original CSR arrays. Matrix updates and scaling remain
+  supported; other operations can reconstruct CSR from packed storage.
+  The default and `NO_COPY` paths do not pack.
 
 ### Changed
+
+- Renamed the supernodal SpSV separator hint to describe its specific purpose.
 
 - Deprecated the `PERFLIBS_SPARSE_HINT_STRUCTURE` hint type and all its
   possible values. To be removed in version 27.01. This hint is not

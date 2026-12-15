@@ -70,8 +70,10 @@ template <typename T> struct perflibs_spmat_impl_t {
   perflibs_sparse_hint_value userhint_spsv_invocations =
       PERFLIBS_SPARSE_INVOCATIONS_MANY;
 
-  perflibs_sparse_hint_value userhint_spsv_strat =
-      PERFLIBS_SPARSE_SPSV_STRAT_UNSET;
+  perflibs_sparse_hint_value userhint_spsv_separator =
+      PERFLIBS_SPARSE_SPSV_SEPARATOR_UNSET;
+  perflibs_sparse_hint_value userhint_spsv_packing =
+      PERFLIBS_SPARSE_SPSV_PACKING_UNSET;
 
   bool userhint_hpcg = false;
   /// A flag to say what type of optimization has actually been performed
@@ -106,13 +108,13 @@ template <typename T> struct perflibs_spmat_impl_t {
   /*
       Internal representations
       ------------------------
-      Note that exactly one of these is valid at any given point, and which
-      is given by spmat_format above. Once an optimization decision has been
-      made to transform from the input representation to another then there is
-     no going back. The upshot of this is that the spmat_update function only
-      has to update whatever is the current valid structure.
+      Exactly one representation is active at a time, as indicated by
+      spmat_format. Conversions can change the active representation, and
+      spmat_update modifies the active one.
   */
   perflibs::sparse::perflibs_coo<T> coo;
+  // Packed SpSV also uses csr, storing data and row lengths in its packed
+  // arrays after releasing the ordinary CSR arrays.
   perflibs::sparse::perflibs_csr<T> csr;
   perflibs::sparse::perflibs_csc<T> csc;
   perflibs::sparse::perflibs_dense<T> dense;

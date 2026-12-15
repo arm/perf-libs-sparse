@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <arm_neon.h>
+#include <utility>
+#include <vector>
 
 // This header exists so CSR and CSC triangular-solve setup can share the same
 // low-level parallel decomposition support without forcing higher-level solve
@@ -166,7 +168,7 @@ void gen_parallel_decomp_sv_csx(perflibs_sparse_matrix_shape_t shape,
   constexpr int unroll1 = unroll - 1;
   const int tail_start = n - n % unroll;
 
-  constexpr perflibs_int_t max_chain_len = 64;
+  constexpr perflibs_int_t max_chain_len = 128;
   perflibs_int_t totchains = 0;
 
 // Experimentation shows that it's not worth using more than around 8 threads in
@@ -280,6 +282,25 @@ void gen_parallel_decomp_sv_csx(perflibs_sparse_matrix_shape_t shape,
     } // end while
 
   } // end omp parallel
+
+  // The parallel root search appends one chunk per worker in completion order.
+  // Put independent chains in row order so each solve worker gets nearby rows.
+  std::vector<std::pair<perflibs_int_t, perflibs_int_t>> sorted_level;
+  for (perflibs_int_t level = 0; level < n_levels; ++level) {
+    const auto first = level_ptr[level];
+    const auto last = level_ptr[level + 1];
+    if (std::is_sorted(par_rows + first, par_rows + last))
+      continue;
+    sorted_level.clear();
+    sorted_level.reserve(last - first);
+    for (auto ii = first; ii < last; ++ii)
+      sorted_level.emplace_back(par_rows[ii], chain_len[ii]);
+    std::sort(sorted_level.begin(), sorted_level.end());
+    for (auto ii = first; ii < last; ++ii) {
+      par_rows[ii] = sorted_level[ii - first].first;
+      chain_len[ii] = sorted_level[ii - first].second;
+    }
+  }
 
   par_sv.n_levels = n_levels;
 }
